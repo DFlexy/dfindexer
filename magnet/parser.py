@@ -1,14 +1,10 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import re
-import hashlib
 import base64
 import logging
 from urllib.parse import urlparse, parse_qs, unquote
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 

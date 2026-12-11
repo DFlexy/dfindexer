@@ -1,11 +1,8 @@
-FROM python:3.11-slim
+# Estágio 1: compila as wheels (só usa gcc/headers se algum pacote não tiver wheel pronta)
+FROM python:3.11-slim AS builder
 
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1 \
+ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
-
-WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
@@ -15,12 +12,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip wheel --wheel-dir /wheels -r requirements.txt
 
-RUN apt-get update && apt-get purge -y gcc g++ \
-    && apt-get autoremove -y \
-    && apt-get clean \
+
+# Estágio 2: imagem final, sem compiladores
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Bibliotecas de runtime do lxml (necessárias caso ele tenha sido compilado no builder)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libxml2 \
+    libxslt1.1 \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /wheels /wheels
+RUN pip install --no-index --find-links=/wheels /wheels/* && rm -rf /wheels
 
 RUN useradd -m -u 1000 appuser
 

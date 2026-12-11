@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import asyncio
 import logging
 import threading
@@ -68,7 +65,8 @@ def metadata_slot(timeout=None):
             with _times_lock:
                 _times_list.append(elapsed)
 
-                if in_use_after == 0 and len(_times_list) > 0:
+                # Também descarrega ao atingir 1000 amostras para a lista não crescer sem limite
+                if in_use_after == 0 or len(_times_list) >= 1000:
                     avg_time = sum(_times_list) / len(_times_list)
                     min_time = min(_times_list)
                     max_time = max(_times_list)

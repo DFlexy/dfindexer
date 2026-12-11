@@ -1,14 +1,9 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import html
 import re
 import logging
-from datetime import datetime
-from utils.parsing import parse_date_from_string
-from typing import List, Dict, Optional, Callable
+from typing import List, Dict
 from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 from scraper.base import BaseScraper
@@ -171,8 +166,6 @@ class BludvScraper(BaseScraper):
         
         from utils.parsing import extract_date_from_page
         date = extract_date_from_page(doc, absolute_link, self.SCRAPER_TYPE)
-        
-        torrents = []
         
         page_title = ''
         title_elem = doc.select_one(SITE.seletores["titulo"])

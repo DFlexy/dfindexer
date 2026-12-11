@@ -1,19 +1,13 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import logging
 import re
 import time
 import threading
-import json
-from typing import Dict, Optional, Tuple, Any
-from urllib.parse import unquote
+from typing import Dict, Optional, Tuple
 import requests
 from cache.store import get_redis_client
-from cache.store import metadata_key, metadata_failure_key, metadata_failure503_key, circuit_metadata_key
-from app.config import Config
+from cache.store import circuit_metadata_key
 
 logger = logging.getLogger(__name__)
 
@@ -104,12 +98,6 @@ def _rate_limit():
         _rate_limiter_burst_tokens -= 1
         _rate_limiter_last_request = now
 
-_circuit_breaker_log_cache = {}
-_circuit_breaker_log_lock = threading.Lock()
-_CIRCUIT_BREAKER_LOG_COOLDOWN = 30
-_cache_failure_log_cache = {}
-_cache_failure_log_lock = threading.Lock()
-_CACHE_FAILURE_LOG_COOLDOWN = 60
 
 def _is_circuit_breaker_open() -> bool:
     redis = get_redis_client()
@@ -119,16 +107,7 @@ def _is_circuit_breaker_open() -> bool:
             disabled_until_str = redis.hget(_CIRCUIT_BREAKER_KEY, 'disabled')
             if disabled_until_str:
                 disabled_until_float = float(disabled_until_str)
-                now = time.time()
-                if now < disabled_until_float:
-                    log_key = "circuit_breaker_open"
-                    should_log = False
-                    with _circuit_breaker_log_lock:
-                        last_logged = _circuit_breaker_log_cache.get(log_key, 0)
-                        if now - last_logged >= _CIRCUIT_BREAKER_LOG_COOLDOWN:
-                            _circuit_breaker_log_cache[log_key] = now
-                            should_log = True
-                    
+                if time.time() < disabled_until_float:
                     return True
                 redis.hdel(_CIRCUIT_BREAKER_KEY, 'disabled')
         except Exception as e:
@@ -249,13 +228,9 @@ def _cache_failure(info_hash: str, is_503: bool = False, ttl: Optional[int] = No
     try:
         from cache.store import MetadataCache
         metadata_cache = MetadataCache()
-        if ttl is not None:
-
-            metadata_cache.set_failure(info_hash_lower, ttl)
-        elif is_503:
-            metadata_cache.set_failure(info_hash_lower, _METADATA_503_CACHE_TTL)
-        else:
-            metadata_cache.set_failure(info_hash_lower, _METADATA_FAILURE_CACHE_TTL)
+        if ttl is None:
+            ttl = _METADATA_503_CACHE_TTL if is_503 else _METADATA_FAILURE_CACHE_TTL
+        metadata_cache.set_failure(info_hash_lower, ttl, is_503=is_503)
     except Exception:
         pass
 
@@ -275,10 +250,6 @@ def cleanup_metadata_state():
         _hash_locks.clear()
     with _hash_fetching_lock:
         _hash_fetching.clear()
-    with _cache_failure_log_lock:
-        _cache_failure_log_cache.clear()
-    with _circuit_breaker_log_lock:
-        _circuit_breaker_log_cache.clear()
 
 from magnet.parser import parse_bencode_size as _parse_bencode_size
 
@@ -334,9 +305,7 @@ def _fetch_torrent_header(info_hash: str, use_lowercase: bool = False) -> Tuple[
 
 def fetch_metadata_from_itorrents(info_hash: str, scraper_name: Optional[str] = None, title: Optional[str] = None) -> Optional[Dict[str, any]]:
     info_hash_lower = info_hash.lower()
-    
-    redis = get_redis_client()
-    
+
     hash_lock = _get_hash_lock(info_hash)
     with hash_lock:
         try:
@@ -349,27 +318,9 @@ def fetch_metadata_from_itorrents(info_hash: str, scraper_name: Optional[str] = 
             _log_redis_error("verificar cache de metadata", e)
         
         if _is_circuit_breaker_open():
-            now = time.time()
-            log_key = "circuit_breaker_skip_metadata"
-            should_log = False
-            with _circuit_breaker_log_lock:
-                last_logged = _circuit_breaker_log_cache.get(log_key, 0)
-                if now - last_logged >= _CIRCUIT_BREAKER_LOG_COOLDOWN:
-                    _circuit_breaker_log_cache[log_key] = now
-                    should_log = True
-            
             return None
         
         if _is_failure_cached(info_hash):
-            now = time.time()
-            log_key = f"cache_failure_{info_hash_lower}"
-            should_log = False
-            with _cache_failure_log_lock:
-                last_logged = _cache_failure_log_cache.get(log_key, 0)
-                if now - last_logged >= _CACHE_FAILURE_LOG_COOLDOWN:
-                    _cache_failure_log_cache[log_key] = now
-                    should_log = True
-            
             return None
         
         will_fetch = False
@@ -416,7 +367,7 @@ def fetch_metadata_from_itorrents(info_hash: str, scraper_name: Optional[str] = 
                 with _hash_fetching_lock:
                     _hash_fetching.discard(info_hash_lower)
                 return None
-        except Exception as e:
+        except Exception:
             with _hash_fetching_lock:
                 _hash_fetching.discard(info_hash_lower)
             raise

@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import logging
 from typing import List, Dict, Optional, Callable
 from tracker import get_tracker_service
@@ -314,6 +311,3 @@ class TorrentEnricher:
                     logger.debug(f"[Tracker] Buscando: {log_id} → (S:{seed} L:{leech}) Scrape realizado (erro ao salvar no Redis)")
         except Exception:
             pass
-    
-    def _save_metadata_name_to_cross_data(self, torrent: Dict, metadata: Dict) -> None:
-        save_metadata_name_to_cross_data(torrent, metadata)

@@ -1,12 +1,11 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import logging
 from typing import List, Optional, TypeVar, Callable, Dict
 from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from utils.log import format_error, format_link_preview
 import threading
 
 logger = logging.getLogger(__name__)
@@ -113,9 +112,7 @@ def process_links_parallel(
                 results_by_index[idx] = torrents
                 page_status_by_index[idx] = 'ignored' if skipped else 'processed'
             except Exception as e:
-                error_type = type(e).__name__
-                error_msg = str(e).split('\n')[0][:100] if str(e) else str(e)
-                logger.warning(f"{scraper_prefix}Page error [{format_page_index(idx + 1)}]: {error_type} - {error_msg}")
+                logger.warning(f"{scraper_prefix}Page error [{format_page_index(idx + 1)}]: {format_error(e)}")
                 results_by_index[idx] = []
                 page_status_by_index[idx] = 'processed'
     else:
@@ -146,12 +143,9 @@ def process_links_parallel(
                     results_by_index[original_index] = torrents
                     page_status_by_index[original_index] = 'ignored' if skipped else 'processed'
                 except Exception as e:
-                    error_type = type(e).__name__
-                    error_msg = str(e).split('\n')[0][:100] if str(e) else str(e)
-                    link_preview = link[:50] if link else 'N/A'
                     logger.warning(
                         f"{scraper_prefix}Page error [{format_page_index(original_index + 1)}]: "
-                        f"{error_type} - {error_msg} (link: {link_preview}...)"
+                        f"{format_error(e)} (link: {format_link_preview(link)})"
                     )
                     results_by_index[original_index] = []
                     page_status_by_index[original_index] = 'processed'

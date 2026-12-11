@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import logging
 import asyncio
 from typing import List, Dict, Optional, Callable, Any
@@ -11,6 +8,7 @@ from tracker import get_tracker_service
 from magnet.metadata_async import fetch_metadata_from_itorrents_async
 from magnet.parser import MagnetParser
 from utils.http import get_aiohttp_proxy_connector
+from utils.log import format_error
 from core.enrichment import (
     apply_date_fallback,
     apply_imdb_fallback,
@@ -54,9 +52,6 @@ class TorrentEnricherAsync:
                 await self._session.close()
             self._session = None
 
-    def _bulk_get_cross_data(self, info_hashes: List[str]) -> Dict[str, Dict[str, Any]]:
-        return bulk_get_cross_data(info_hashes)
-    
     async def enrich(
         self,
         torrents: List[Dict],
@@ -91,13 +86,8 @@ class TorrentEnricherAsync:
             return torrents, filter_stats
         
         if not skip_metadata:
-            self._current_scraper_name = scraper_name
-            try:
-                await self._ensure_titles_complete(torrents, fetch_remote=True)
-                await self._fetch_metadata_batch(torrents)
-            finally:
-                if hasattr(self, '_current_scraper_name'):
-                    delattr(self, '_current_scraper_name')
+            await self._ensure_titles_complete(torrents, fetch_remote=True, scraper_name=scraper_name)
+            await self._fetch_metadata_batch(torrents, scraper_name=scraper_name)
         
         cross_data_by_hash = bulk_get_cross_data(
             [str(t.get('info_hash') or '').lower() for t in torrents]
@@ -107,14 +97,14 @@ class TorrentEnricherAsync:
         apply_imdb_fallback(torrents)
         
         if not skip_trackers:
-            await self._attach_peers(torrents, cross_data_by_hash=cross_data_by_hash)
+            await self._attach_peers(torrents, cross_data_by_hash=cross_data_by_hash, scraper_name=scraper_name)
 
         if not skip_metadata:
-            await self._resolve_magnet_display_names(torrents)
+            await self._resolve_magnet_display_names(torrents, scraper_name=scraper_name)
         
         return torrents, filter_stats
     
-    async def _resolve_magnet_display_names(self, torrents: List[Dict]) -> None:
+    async def _resolve_magnet_display_names(self, torrents: List[Dict], scraper_name: Optional[str] = None) -> None:
         from utils.text import (
             magnet_original_needs_raw_name,
             resolve_magnet_original_for_torrent,
@@ -137,7 +127,6 @@ class TorrentEnricherAsync:
 
         session = await self._get_session()
         worker_limit = min(16, max(4, len(still_need)))
-        scraper_name = getattr(self, '_current_scraper_name', None)
 
         async def fetch_one(torrent: Dict) -> None:
             info_hash = str(torrent.get('info_hash') or '').lower()
@@ -160,8 +149,8 @@ class TorrentEnricherAsync:
                     torrent['_metadata_fetched'] = True
                     torrent['magnet_original'] = str(metadata['name']).strip()
                     save_metadata_name_to_cross_data(torrent, metadata)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('[Metadata] Erro ao resolver nome do magnet %s: %s', info_hash[:16], format_error(e))
 
         for i in range(0, len(still_need), worker_limit):
             chunk = still_need[i:i + worker_limit]
@@ -171,6 +160,7 @@ class TorrentEnricherAsync:
         self,
         torrents: List[Dict],
         fetch_remote: bool = True,
+        scraper_name: Optional[str] = None,
     ) -> None:
         from cache.store import MetadataCache
         from utils.text import (
@@ -220,7 +210,6 @@ class TorrentEnricherAsync:
             if not info_hash:
                 return
             try:
-                scraper_name = getattr(self, '_current_scraper_name', None)
                 title_for_log = (
                     torrent.get('title_processed')
                     or torrent.get('original_title')
@@ -236,14 +225,14 @@ class TorrentEnricherAsync:
                     torrent['_metadata_fetched'] = True
                     upgrade_torrent_title_from_metadata(torrent, metadata)
                     torrent['magnet_original'] = str(metadata['name']).strip()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('[Metadata] Erro ao completar título %s: %s', info_hash[:16], format_error(e))
 
         for i in range(0, len(to_upgrade), worker_limit):
             chunk = to_upgrade[i:i + worker_limit]
             await asyncio.gather(*(upgrade_one(t) for t in chunk), return_exceptions=True)
     
-    async def _fetch_metadata_batch(self, torrents: List[Dict]) -> None:
+    async def _fetch_metadata_batch(self, torrents: List[Dict], scraper_name: Optional[str] = None) -> None:
         from utils.semaphore import metadata_slot_async
         from cache.store import MetadataCache
         from utils.text import magnet_original_needs_raw_name, can_skip_metadata_fetch
@@ -297,7 +286,6 @@ class TorrentEnricherAsync:
             
             async with metadata_slot_async():
                 try:
-                    scraper_name = getattr(self, '_current_scraper_name', None)
                     title = (torrent.get('title_processed') or 
                             torrent.get('original_title') or 
                             torrent.get('title_translated_processed') or
@@ -333,11 +321,11 @@ class TorrentEnricherAsync:
         self,
         torrents: List[Dict],
         cross_data_by_hash: Optional[Dict[str, Dict[str, Any]]] = None,
+        scraper_name: Optional[str] = None,
     ) -> None:
         from utils.parsing import extract_trackers_from_magnet
         from utils.text import save_cross_data_to_redis
-        
-        scraper_name = getattr(self, '_current_scraper_name', None)
+
         if cross_data_by_hash is None:
             cross_data_by_hash = bulk_get_cross_data(
                 [str(t.get('info_hash') or '').lower() for t in torrents]
@@ -425,8 +413,5 @@ class TorrentEnricherAsync:
                     logger.debug(f"[Tracker] Buscando: {log_id} → (S:{seed} L:{leech}) Salvo no Redis")
                 else:
                     logger.debug(f"[Tracker] Buscando: {log_id} → (S:{seed} L:{leech}) Scrape realizado (erro ao salvar no Redis)")
-        except Exception:
-            pass
-    
-    async def _save_metadata_name_to_cross_data(self, torrent: Dict, metadata: Dict) -> None:
-        save_metadata_name_to_cross_data(torrent, metadata)
+        except Exception as e:
+            logger.debug('[Tracker] Erro ao consultar peers: %s', format_error(e))

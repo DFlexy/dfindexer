@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import json
 import logging
 import os
@@ -37,7 +34,6 @@ def _create_udp_socket(host: str, port: int) -> socket.socket:
         if proxy_url and proxy_url.startswith(('socks5://', 'socks5h://')):
             try:
                 import socks
-                proxy_type = Config.PROXY_TYPE.lower().strip()
                 proxy_host = Config.PROXY_HOST.strip()
                 proxy_port = int(Config.PROXY_PORT.strip())
                 proxy_user = Config.PROXY_USER.strip() if Config.PROXY_USER else None
@@ -281,9 +277,6 @@ class HTTPScraper:
 
 _request_cache = threading.local()
 
-_logged_sources = {}
-_logged_sources_lock = threading.Lock()
-_LOG_COOLDOWN = 60
 
 
 
@@ -341,7 +334,7 @@ def _record_timeout():
                 )
                 redis.hdel(_CIRCUIT_BREAKER_KEY, 'timeouts')
             return
-        except Exception as e:
+        except Exception:
             logger.debug("Timeout register error")
 
     if not hasattr(_request_cache, 'circuit_breaker'):
@@ -474,17 +467,6 @@ class TrackerListProvider:
                     if tracker and _normalize_tracker(tracker)
                 ]
                 if trackers:
-                    now = time.time()
-                    should_log = False
-                    with _logged_sources_lock:
-                        last_logged = _logged_sources.get(source, 0)
-                        if now - last_logged >= _LOG_COOLDOWN:
-                            _logged_sources[source] = now
-                            should_log = True
-                            if len(_logged_sources) > 10:
-                                oldest_key = min(_logged_sources.items(), key=lambda x: x[1])[0]
-                                _logged_sources.pop(oldest_key, None)
-
                     _record_success()
                     return trackers
             except requests.exceptions.Timeout:
@@ -660,7 +642,7 @@ class TrackerService:
                 except Exception as exc:
                     logger.warning("Falha ao obter peers para %s: %s", info_hash, exc)
                     results[info_hash] = (0, 0)
-        except Exception as e:
+        except Exception:
             remaining = [h for h in todo if h not in _seen]
             if remaining:
                 logger.debug("Tracker batch: timeout/erro após %ds, %d pendentes recebem (0,0)", _PEER_BATCH_TIMEOUT, len(remaining))

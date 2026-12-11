@@ -1,18 +1,13 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import logging
 import re
 import time
 import asyncio
 from typing import Dict, Optional, Tuple
-from urllib.parse import unquote
 import aiohttp
 from cache.store import get_redis_client
-from cache.store import metadata_key, metadata_failure_key, metadata_failure503_key, circuit_metadata_key
-from app.config import Config
+from cache.store import circuit_metadata_key
 
 logger = logging.getLogger(__name__)
 
@@ -32,18 +27,9 @@ _hash_locks = {}
 _hash_locks_lock = asyncio.Lock()
 _MAX_HASH_LOCKS_ASYNC = 500
 
-_circuit_breaker_log_cache = {}
-_circuit_breaker_log_lock = asyncio.Lock()
-_CIRCUIT_BREAKER_LOG_COOLDOWN = 30
-_cache_failure_log_cache = {}
-_cache_failure_log_lock = asyncio.Lock()
-_CACHE_FAILURE_LOG_COOLDOWN = 60
 
 def cleanup_metadata_async_state():
-    global _hash_locks, _circuit_breaker_log_cache, _cache_failure_log_cache
     _hash_locks.clear()
-    _circuit_breaker_log_cache.clear()
-    _cache_failure_log_cache.clear()
 
 def _is_redis_connection_error(error: Exception) -> bool:
     error_str = str(error).lower()
@@ -166,13 +152,9 @@ async def _cache_failure(info_hash: str, is_503: bool = False, ttl: Optional[int
     try:
         from cache.store import MetadataCache
         metadata_cache = MetadataCache()
-        if ttl is not None:
-
-            metadata_cache.set_failure(info_hash_lower, ttl)
-        elif is_503:
-            metadata_cache.set_failure(info_hash_lower, _METADATA_503_CACHE_TTL)
-        else:
-            metadata_cache.set_failure(info_hash_lower, _METADATA_FAILURE_CACHE_TTL)
+        if ttl is None:
+            ttl = _METADATA_503_CACHE_TTL if is_503 else _METADATA_FAILURE_CACHE_TTL
+        metadata_cache.set_failure(info_hash_lower, ttl, is_503=is_503)
     except Exception:
         pass
 

@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import hashlib
 import json
 import logging
@@ -43,7 +40,6 @@ def imdb_key(info_hash: str) -> str:
     return f"imdb:hash:{info_hash.lower()}"
 
 def imdb_title_key(base_title: str) -> str:
-    import hashlib
     normalized = base_title.lower().strip()
     normalized = ' '.join(normalized.split())
     title_hash = hashlib.md5(normalized.encode('utf-8')).hexdigest()
@@ -87,23 +83,23 @@ else:
 
 logger = logging.getLogger(__name__)
 
-_redis_client: Optional['redis.Redis'] = None if redis is None else None
-_last_warning_log = 0.0
-_WARNING_LOG_COOLDOWN = 60
+_redis_client: Optional['redis.Redis'] = None
+_redis_init_lock = threading.Lock()
+_last_connect_attempt = 0.0
+_RECONNECT_COOLDOWN = 30.0
 
-def init_redis():
-    global _redis_client, _last_warning_log
 
-    if redis is None:
-        _redis_client = None
-        return
+def init_redis() -> None:
+    global _redis_client, _last_connect_attempt
 
-    if not Config.REDIS_HOST or Config.REDIS_HOST.strip() == '':
+    _last_connect_attempt = time.monotonic()
+
+    if redis is None or not (Config.REDIS_HOST or '').strip():
         _redis_client = None
         return
 
     try:
-        _redis_client = redis.Redis(
+        client = redis.Redis(
             host=Config.REDIS_HOST,
             port=Config.REDIS_PORT,
             db=Config.REDIS_DB,
@@ -111,21 +107,24 @@ def init_redis():
             socket_connect_timeout=2,
             socket_timeout=2
         )
-        _redis_client.ping()
-        _last_warning_log = 0.0
+        client.ping()
+        _redis_client = client
     except Exception as e:
+        logger.debug("[Redis] Falha ao conectar: %s", type(e).__name__)
         _redis_client = None
-        pass
+
 
 def get_redis_client() -> Optional['redis.Redis']:
     if redis is None:
         return None
 
     if _redis_client is None:
-        try:
-            init_redis()
-        except Exception:
-            pass
+        # Evita tentar reconectar (timeout de 2s) a cada chamada enquanto o Redis está fora
+        if time.monotonic() - _last_connect_attempt < _RECONNECT_COOLDOWN:
+            return None
+        with _redis_init_lock:
+            if _redis_client is None and time.monotonic() - _last_connect_attempt >= _RECONNECT_COOLDOWN:
+                init_redis()
     return _redis_client
 
 class HTTPLocalCache:
@@ -234,7 +233,18 @@ def get_http_cache() -> HTTPLocalCache:
 
     return _http_cache
 
+# Fallback em memória (sem Redis), com escopo de requisição/thread.
+# Cada cache usa seu próprio dicionário para não misturar dados.
 _request_cache = threading.local()
+
+
+def _local_store(name: str) -> Dict[str, Any]:
+    store = getattr(_request_cache, name, None)
+    if store is None:
+        store = {}
+        setattr(_request_cache, name, store)
+    return store
+
 
 class MetadataCache:
     def __init__(self):
@@ -243,95 +253,65 @@ class MetadataCache:
     def get(self, info_hash: str) -> Optional[Dict[str, Any]]:
         info_hash_lower = info_hash.lower()
 
-        if self.redis:
-            try:
-                key = metadata_key(info_hash_lower)
-                data_str = self.redis.get(key)
-                if data_str:
-                    data = json.loads(data_str.decode('utf-8'))
-                    return data
-            except json.JSONDecodeError as e:
-                logger.warning(f"[MetadataCache] Erro ao decodificar JSON: {info_hash_lower[:16]}... (chave: {key}) - {e}")
-                return None
-            except Exception as e:
-                logger.debug(f"[MetadataCache] Erro ao ler Redis: {type(e).__name__} - {info_hash_lower[:16]}... - {e}")
-                return None
-
         if not self.redis:
-            if not hasattr(_request_cache, 'metadata_cache'):
-                _request_cache.store = {}
+            return _local_store('metadata_store').get(info_hash_lower)
 
-            return _request_cache.store.get(info_hash_lower)
-
+        key = metadata_key(info_hash_lower)
+        try:
+            data_str = self.redis.get(key)
+            if data_str:
+                return json.loads(data_str.decode('utf-8'))
+        except json.JSONDecodeError as e:
+            logger.warning("[MetadataCache] Erro ao decodificar JSON: %s... (chave: %s) - %s", info_hash_lower[:16], key, e)
+        except Exception as e:
+            logger.debug("[MetadataCache] Erro ao ler Redis: %s - %s...", type(e).__name__, info_hash_lower[:16])
         return None
 
     def set(self, info_hash: str, metadata: Dict[str, Any]) -> None:
         info_hash_lower = info_hash.lower()
 
-        if self.redis:
-            try:
-                key = metadata_key(info_hash_lower)
-                exists = self.redis.exists(key)
-                metadata_json = json.dumps(metadata, separators=(',', ':'))
-                self.redis.setex(key, Config.METADATA_CACHE_TTL, metadata_json)
-                return
-            except Exception as e:
-                logger.debug(f"[MetadataCache] Erro ao salvar Redis: {type(e).__name__} - {info_hash_lower[:16]}...")
-                return
-
         if not self.redis:
-            if not hasattr(_request_cache, 'metadata_cache'):
-                _request_cache.store = {}
+            _local_store('metadata_store')[info_hash_lower] = metadata
+            return
 
-            _request_cache.store[info_hash_lower] = metadata
+        try:
+            metadata_json = json.dumps(metadata, separators=(',', ':'))
+            self.redis.setex(metadata_key(info_hash_lower), Config.METADATA_CACHE_TTL, metadata_json)
+        except Exception as e:
+            logger.debug("[MetadataCache] Erro ao salvar Redis: %s - %s...", type(e).__name__, info_hash_lower[:16])
 
-    def set_failure(self, info_hash: str, ttl: int = 60) -> None:
+    def set_failure(self, info_hash: str, ttl: int = 60, is_503: bool = False) -> None:
         info_hash_lower = info_hash.lower()
 
-        if self.redis:
-            try:
-                if ttl == 300:
-                    key = metadata_failure503_key(info_hash_lower)
-                else:
-                    key = metadata_failure_key(info_hash_lower)
-                self.redis.setex(key, ttl, str(int(time.time())))
-                return
-            except Exception:
-                return
-
         if not self.redis:
-            if not hasattr(_request_cache, 'metadata_failure_cache'):
-                _request_cache.metadata_failure_cache = {}
+            _local_store('metadata_failure_store')[info_hash_lower] = time.time() + ttl
+            return
 
-            expire_at = time.time() + ttl
-            _request_cache.metadata_failure_cache[info_hash_lower] = expire_at
+        key = metadata_failure503_key(info_hash_lower) if is_503 else metadata_failure_key(info_hash_lower)
+        try:
+            self.redis.setex(key, ttl, str(int(time.time())))
+        except Exception as e:
+            logger.debug("[MetadataCache] Erro ao salvar falha: %s", type(e).__name__)
 
     def is_failure_cached(self, info_hash: str) -> bool:
         info_hash_lower = info_hash.lower()
 
-        if self.redis:
-            try:
-                failure503_key = metadata_failure503_key(info_hash_lower)
-                if self.redis.exists(failure503_key):
-                    return True
-
-                failure_key = metadata_failure_key(info_hash_lower)
-                if self.redis.exists(failure_key):
-                    return True
-            except Exception:
-                return False
-
         if not self.redis:
-            if not hasattr(_request_cache, 'metadata_failure_cache'):
-                return False
-
-            expire_at = _request_cache.metadata_failure_cache.get(info_hash_lower)
+            failures = _local_store('metadata_failure_store')
+            expire_at = failures.get(info_hash_lower)
             if expire_at and time.time() < expire_at:
                 return True
-            elif expire_at:
-                del _request_cache.metadata_failure_cache[info_hash_lower]
+            failures.pop(info_hash_lower, None)
+            return False
 
-        return False
+        try:
+            return bool(self.redis.exists(
+                metadata_failure503_key(info_hash_lower),
+                metadata_failure_key(info_hash_lower),
+            ))
+        except Exception:
+            return False
+
 
 class TrackerCache:
     def __init__(self):
@@ -340,43 +320,34 @@ class TrackerCache:
     def get(self, info_hash: str) -> Optional[Dict[str, Any]]:
         info_hash_lower = info_hash.lower()
 
-        if self.redis:
-            try:
-                key = tracker_key(info_hash_lower)
-                peers_str = self.redis.hget(key, 'peers')
-                if peers_str:
-                    data = json.loads(peers_str.decode('utf-8'))
-                    return data
-            except Exception as e:
-                logger.debug(f"[TrackerCache] Erro ao buscar cache Redis: {type(e).__name__}")
-                return None
-
         if not self.redis:
-            if not hasattr(_request_cache, 'tracker_cache'):
-                _request_cache.store = {}
+            return _local_store('tracker_store').get(info_hash_lower)
 
-            cached = _request_cache.store.get(info_hash_lower)
-            return cached
-
+        try:
+            peers_str = self.redis.hget(tracker_key(info_hash_lower), 'peers')
+            if peers_str:
+                return json.loads(peers_str.decode('utf-8'))
+        except Exception as e:
+            logger.debug("[TrackerCache] Erro ao buscar cache Redis: %s", type(e).__name__)
         return None
 
     def set(self, info_hash: str, tracker_data: Dict[str, Any]) -> None:
         info_hash_lower = info_hash.lower()
 
-        if self.redis:
-            try:
-                key = tracker_key(info_hash_lower)
-                self.redis.hset(key, 'peers', json.dumps(tracker_data, separators=(',', ':')))
-                self.redis.hset(key, 'last_scrape', str(int(time.time())))
-                self.redis.hset(key, 'created', str(int(time.time())))
-                self.redis.expire(key, Config.TRACKER_CACHE_TTL)
-                return
-            except Exception as e:
-                logger.debug(f"[TrackerCache] Erro ao salvar cache Redis: {type(e).__name__}")
-                return
-
         if not self.redis:
-            if not hasattr(_request_cache, 'tracker_cache'):
-                _request_cache.store = {}
+            _local_store('tracker_store')[info_hash_lower] = tracker_data
+            return
 
-            _request_cache.store[info_hash_lower] = tracker_data
+        try:
+            key = tracker_key(info_hash_lower)
+            now = str(int(time.time()))
+            pipe = self.redis.pipeline()
+            pipe.hset(key, mapping={
+                'peers': json.dumps(tracker_data, separators=(',', ':')),
+                'last_scrape': now,
+                'created': now,
+            })
+            pipe.expire(key, Config.TRACKER_CACHE_TTL)
+            pipe.execute()
+        except Exception as e:
+            logger.debug("[TrackerCache] Erro ao salvar cache Redis: %s", type(e).__name__)

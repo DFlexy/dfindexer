@@ -1,16 +1,11 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import html
 import json
 import re
 import time
 import logging
-from datetime import datetime
-from utils.parsing import parse_date_from_string
-from typing import List, Dict, Optional, Callable, Tuple
+from typing import List, Dict, Optional, Tuple
 from urllib.parse import quote, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
@@ -21,7 +16,7 @@ from utils.http import get_proxy_dict, get_proxy_url, is_proxy_local
 from magnet.parser import MagnetParser
 from utils.text import find_year_from_text, find_sizes_from_text, remove_accents
 from utils.parsing import detect_audio_from_html
-from utils.log import format_error, format_link_preview, ScraperLogContext
+from utils.log import ScraperLogContext
 from utils.parsing import decode_data_u
 
 logger = logging.getLogger(__name__)
@@ -30,7 +25,7 @@ _log_ctx = ScraperLogContext("Starck", logger)
 
 SITE = SiteConfig(
     # Endereço do site: ajuste aqui se o domínio mudar.
-    url="https://www.starckfilmes-v27.com/",
+    url="https://www.starckfilmes-v35.com/",
     caminho_busca="?s=",
     paginacao="page/{}/",
     seletores={
@@ -657,7 +652,6 @@ class StarckScraper(BaseScraper):
         from utils.parsing import extract_date_from_page
         date = extract_date_from_page(doc, absolute_link, self.SCRAPER_TYPE)
         
-        torrents = []
         post = doc.select_one(SITE.seletores["post"])
         if not post:
             self._log_structure_miss(absolute_link, SITE.seletores["post"])

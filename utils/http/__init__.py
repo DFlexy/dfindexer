@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import ipaddress
 import logging
 import socket
@@ -205,7 +202,6 @@ def _prune_idle_locks(locks: Dict[str, threading.Lock], keep: Optional[str] = No
 
 
 def _get_session_creation_lock(base_url: str) -> threading.Lock:
-    global _session_creation_locks
     with _session_creation_locks_lock:
         if len(_session_creation_locks) > _MAX_FLARESOLVERR_LOCKS:
             _prune_idle_locks(_session_creation_locks, keep=base_url)
@@ -217,7 +213,6 @@ _flaresolverr_request_locks = {}
 _flaresolverr_request_locks_lock = threading.Lock()
 
 def _get_flaresolverr_lock(base_url: str) -> threading.Lock:
-    global _flaresolverr_request_locks
     with _flaresolverr_request_locks_lock:
         if len(_flaresolverr_request_locks) > _MAX_FLARESOLVERR_LOCKS:
             _prune_idle_locks(_flaresolverr_request_locks, keep=base_url)
@@ -229,7 +224,6 @@ _last_log_cache = {}
 _last_log_lock = threading.Lock()
 
 def cleanup_flaresolverr_state():
-    global _session_creation_locks, _flaresolverr_request_locks, _last_log_cache
     with _session_creation_locks_lock:
         _prune_idle_locks(_session_creation_locks)
     with _flaresolverr_request_locks_lock:
@@ -313,7 +307,7 @@ class FlareSolverrClient:
                     if cached:
                         session_id = cached.decode('utf-8')
                         if self._validate_session(session_id):
-                            logger.debug(f"FlareSolverr: reutilizando sessão (limite)")
+                            logger.debug("FlareSolverr: reutilizando sessão (limite)")
                             return session_id
                 except Exception:
                     pass
@@ -402,8 +396,8 @@ class FlareSolverrClient:
 
         except requests.exceptions.Timeout:
             logger.warning(
-                f"Timeout ao criar sessão FlareSolverr (FlareSolverr pode estar demorando para iniciar Chrome). "
-                f"Tente novamente em alguns segundos."
+                "Timeout ao criar sessão FlareSolverr (FlareSolverr pode estar demorando para iniciar Chrome). "
+                "Tente novamente em alguns segundos."
             )
             self._cache_session_creation_failure(base_url, skip_redis)
             return None
@@ -464,12 +458,11 @@ class FlareSolverrClient:
                 logger.debug(f"FlareSolverr: sessão {session_id[:20]}... não encontrada na lista")
             return is_valid
 
-        except Exception as e:
+        except Exception:
 
             return True
 
     def _should_log(self, log_key: str) -> bool:
-        global _last_log_cache, _last_log_lock
         with _last_log_lock:
             current_time = time.time()
             if log_key in _last_log_cache:
@@ -482,8 +475,6 @@ class FlareSolverrClient:
             return True
 
     def get_or_create_session(self, base_url: str, skip_redis: bool = False) -> Optional[str]:
-        global _session_validation_lock
-
         need_to_create = False
         if self._redis_sessions_enabled():
             try:
@@ -670,8 +661,6 @@ class FlareSolverrClient:
                 pass
 
     def _invalidate_session(self, session_id: str, base_url: str, skip_redis: bool = False):
-        global _session_validation_lock
-
         with _session_validation_lock:
             if self._redis_sessions_enabled():
                 try:

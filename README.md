@@ -124,7 +124,7 @@ Com `--network=host` não é necessário `-p` para publicar portas: o processo e
 | Variável                                | Descrição                                                                | Padrão             |
 |-----------------------------------------|--------------------------------------------------------------------------|--------------------|
 | `PORT`                                  | Porta da API                                                             | `7006`             |
-| `METRICS_PORT`                          | Porta do servidor de métricas (reservada, ainda não utilizada)           | `8081`             |
+| `WEB_THREADS`                           | Threads do servidor HTTP (waitress)                                      | `12`               |
 | `REDIS_HOST`                            | Host do Redis (com Docker host: use `localhost`)                         | `localhost`        |
 | `REDIS_PORT`                            | Porta do Redis                                                           | `6379`             |
 | `REDIS_DB`                              | Banco lógico do Redis                                                    | `0`                |

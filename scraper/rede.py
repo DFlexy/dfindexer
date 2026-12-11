@@ -1,13 +1,10 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import re
 import logging
 from datetime import datetime
 from utils.parsing import parse_date_from_string
-from typing import List, Dict, Optional, Callable
+from typing import List, Dict
 from urllib.parse import urlencode, urljoin
 from bs4 import BeautifulSoup
 from scraper.base import BaseScraper

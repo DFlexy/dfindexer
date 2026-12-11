@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import asyncio
 import copy
 import logging
@@ -12,7 +9,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Callable, Dict, List, Optional, Tuple
 
 from app.config import Config
-from cache import cleanup_request_caches
+from cache import begin_request, cleanup_request_caches
 from core.torrent_enricher_async import TorrentEnricherAsync
 from core.torrent_processor import QueryFilter, TorrentProcessor
 from scraper import available_scraper_types, create_scraper, normalize_scraper_type
@@ -129,6 +126,21 @@ def _clone_search_result(
     return copy.deepcopy(torrents or []), copy.deepcopy(filter_stats) if filter_stats else None
 
 
+_SEARCH_CACHE_MAX_ENTRIES = 500
+
+
+def _prune_search_cache_locked() -> None:
+    """Remove entradas expiradas e limita o tamanho do cache. Chamar com _search_cache_lock."""
+    now = time.monotonic()
+    for k in [k for k, entry in _search_result_cache.items() if entry[0] <= now]:
+        del _search_result_cache[k]
+    overflow = len(_search_result_cache) - (_SEARCH_CACHE_MAX_ENTRIES - 1)
+    if overflow > 0:
+        oldest = sorted(_search_result_cache, key=lambda k: _search_result_cache[k][0])[:overflow]
+        for k in oldest:
+            del _search_result_cache[k]
+
+
 def _get_cached_search(key: Tuple) -> Optional[Tuple[List[Dict], Optional[Dict]]]:
     ttl = getattr(Config, 'SEARCH_RESULT_CACHE_TTL', 0) or 0
     if ttl <= 0:
@@ -154,6 +166,7 @@ def _store_cached_search(
     if ttl <= 0:
         return
     with _search_cache_lock:
+        _prune_search_cache_locked()
         _search_result_cache[key] = (
             time.monotonic() + ttl,
             copy.deepcopy(torrents or []),
@@ -214,7 +227,13 @@ class IndexerServiceAsync:
                 scraper_type,
                 query,
             )
-            torrents, stats = await asyncio.shield(inflight)
+            try:
+                torrents, stats = await asyncio.shield(inflight)
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                if inflight.cancelled() and not (task and task.cancelling()):
+                    raise TimeoutError('A busca concorrente foi cancelada por tempo limite') from None
+                raise
             return _clone_search_result(torrents, stats)
 
         try:
@@ -225,6 +244,11 @@ class IndexerServiceAsync:
             if not inflight.done():
                 inflight.set_result(_clone_search_result(result[0], result[1]))
             return result
+        except asyncio.CancelledError:
+            # Libera quem está aguardando esta mesma busca (senão ficariam presos até o timeout)
+            if not inflight.done():
+                inflight.cancel()
+            raise
         except Exception as exc:
             if not inflight.done():
                 inflight.set_exception(exc)
@@ -243,6 +267,7 @@ class IndexerServiceAsync:
         max_results: Optional[int] = None
     ) -> tuple[List[Dict], Optional[Dict]]:
         scraper = create_scraper(scraper_type, use_flaresolverr=use_flaresolverr)
+        begin_request()
 
         try:
             filter_func = None
@@ -297,6 +322,7 @@ class IndexerServiceAsync:
         max_results: Optional[int] = None
     ) -> tuple[List[Dict], Optional[Dict]]:
         scraper = create_scraper(scraper_type, use_flaresolverr=use_flaresolverr)
+        begin_request()
 
         try:
             max_links = None
@@ -418,7 +444,26 @@ def run_async(coro):
         ) from None
 
 _poll_futures: Dict[Tuple, object] = {}
+_poll_started_at: Dict[Tuple, float] = {}
 _poll_service: Optional[IndexerServiceAsync] = None
+_POLL_ABANDON_AFTER = 600.0
+
+
+def _prune_poll_futures_locked() -> None:
+    """Descarta buscas em modo poll que o cliente abandonou. Chamar com _search_cache_lock."""
+    now = time.monotonic()
+    max_running = max(_POLL_ABANDON_AFTER, float(getattr(Config, 'RUN_ASYNC_TIMEOUT', 0) or 0) * 2)
+    for key in list(_poll_futures):
+        future = _poll_futures[key]
+        age = now - _poll_started_at.get(key, now)
+        if future.done() and age > _POLL_ABANDON_AFTER:
+            _poll_futures.pop(key, None)
+            _poll_started_at.pop(key, None)
+        elif not future.done() and age > max_running:
+            future.cancel()
+            _poll_futures.pop(key, None)
+            _poll_started_at.pop(key, None)
+
 
 def poll_search(
     scraper_type: str,
@@ -434,10 +479,12 @@ def poll_search(
     if cached is not None:
         with _search_cache_lock:
             _poll_futures.pop(key, None)
+            _poll_started_at.pop(key, None)
         return {'pending': False, 'just_started': False, 'result': cached}
 
     just_started = False
     with _search_cache_lock:
+        _prune_poll_futures_locked()
         future = _poll_futures.get(key)
         if future is None or future.cancelled():
             global _poll_service
@@ -454,6 +501,7 @@ def poll_search(
                 _get_async_loop(),
             )
             _poll_futures[key] = future
+            _poll_started_at[key] = time.monotonic()
             just_started = True
 
     if not future.done():
@@ -462,6 +510,7 @@ def poll_search(
     with _search_cache_lock:
         if _poll_futures.get(key) is future:
             _poll_futures.pop(key, None)
+            _poll_started_at.pop(key, None)
 
     error = future.exception()
     if error is not None:

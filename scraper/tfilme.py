@@ -1,21 +1,15 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import html
 import re
 import logging
-from datetime import datetime
-from utils.parsing import parse_date_from_string
-from typing import List, Dict, Optional, Callable, Tuple
-from urllib.parse import unquote, urljoin
+from typing import List, Dict, Optional, Tuple
+from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from scraper.base import BaseScraper
 from scraper.base import SiteConfig
 from magnet.parser import MagnetParser
 from utils.text import find_year_from_text, find_sizes_from_text
-from app.config import Config
 from utils.log import ScraperLogContext
 
 logger = logging.getLogger(__name__)
@@ -243,7 +237,6 @@ class TfilmeScraper(BaseScraper):
         from utils.parsing import extract_date_from_page
         date = extract_date_from_page(doc, absolute_link, self.SCRAPER_TYPE)
         
-        torrents = []
         article = doc.select_one(SITE.seletores["artigo"])
         if not article:
             self._log_structure_miss(absolute_link, SITE.seletores["artigo"])

@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import os
 from typing import List, Optional
 
@@ -78,7 +75,7 @@ def _env_duration(name: str, default: str, minimum: int = 0) -> int:
 
 class Config:
     PORT: int = _env_int('PORT', 7006, minimum=1, maximum=65535)
-    METRICS_PORT: int = _env_int('METRICS_PORT', 8081, minimum=1, maximum=65535)
+    WEB_THREADS: int = _env_int('WEB_THREADS', 12, minimum=1)
 
     REDIS_HOST: Optional[str] = os.getenv('REDIS_HOST', None)
     REDIS_PORT: int = _env_int('REDIS_PORT', 6379, minimum=1, maximum=65535)

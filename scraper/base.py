@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import html
 import logging
 import threading
@@ -17,6 +14,7 @@ from bs4 import BeautifulSoup
 from app.config import Config
 from cache.store import get_redis_client, html_long_key, html_short_key
 from utils.http import FlareSolverrClient, get_proxy_dict, is_proxy_local
+from utils.log import format_error
 
 @dataclass(frozen=True)
 class SiteConfig:
@@ -51,6 +49,35 @@ def _get_url_lock(url: str):
         if url not in _url_locks:
             _url_locks[url] = threading.Lock()
         return _url_locks[url]
+
+_FLARESOLVERR_CHECK_TTL = 30.0
+_flaresolverr_check = {'ts': 0.0, 'error': None}
+_flaresolverr_check_lock = threading.Lock()
+
+
+def _check_flaresolverr_reachable() -> Optional[str]:
+    """Retorna None se o FlareSolverr responde, ou a descrição do erro.
+    O resultado é reaproveitado por alguns segundos para não testar a cada scraper criado."""
+    with _flaresolverr_check_lock:
+        now = time.monotonic()
+        if now - _flaresolverr_check['ts'] < _FLARESOLVERR_CHECK_TTL:
+            return _flaresolverr_check['error']
+        error: Optional[str] = None
+        try:
+            proxies = get_proxy_dict() if not is_proxy_local() else None
+            response = requests.get(f"{Config.FLARESOLVERR_ADDRESS.rstrip('/')}/v1", timeout=2, proxies=proxies)
+            if response.status_code not in (200, 404, 405):
+                error = f"Status {response.status_code}"
+        except requests.exceptions.ConnectionError:
+            error = "Connection refused"
+        except requests.exceptions.Timeout:
+            error = "Connection timeout"
+        except Exception as e:
+            error = format_error(e)
+        _flaresolverr_check['ts'] = now
+        _flaresolverr_check['error'] = error
+        return error
+
 
 def cleanup_url_state():
     with _url_locks_lock:
@@ -124,26 +151,16 @@ class BaseScraper(ABC):
             self.use_flaresolverr = False
 
         if self.use_flaresolverr:
-            try:
-                self.flaresolverr_client = FlareSolverrClient(Config.FLARESOLVERR_ADDRESS)
+            error = _check_flaresolverr_reachable()
+            if error is None:
                 try:
-                    _fs_proxy = get_proxy_dict() if not is_proxy_local() else None
-                    test_response = requests.get(f"{Config.FLARESOLVERR_ADDRESS.rstrip('/')}/v1", timeout=2, proxies=_fs_proxy)
-                    if test_response.status_code not in (200, 404, 405):
-                        raise Exception(f"FlareSolverr retornou status {test_response.status_code}")
-                except requests.exceptions.ConnectionError:
-                    raise Exception("Connection refused")
-                except requests.exceptions.Timeout:
-                    raise Exception("Connection timeout")
-                except Exception as test_e:
-                    error_type = type(test_e).__name__
-                    error_msg = str(test_e).split('\n')[0][:100] if str(test_e) else str(test_e)
-                    logger.warning(f"[[ FlareSolverr Não Conectado ]] - {error_type}: {error_msg}")
-            except Exception as e:
-                error_type = type(e).__name__
-                error_msg = str(e).split('\n')[0][:100] if str(e) else str(e)
-                logger.warning(f"[[ FlareSolverr Não Conectado ]] - {error_type}: {error_msg}")
+                    self.flaresolverr_client = FlareSolverrClient(Config.FLARESOLVERR_ADDRESS)
+                except Exception as e:
+                    error = format_error(e)
+            if error is not None:
+                logger.warning("[[ FlareSolverr Não Conectado ]] - %s", error)
                 self.use_flaresolverr = False
+                self.flaresolverr_client = None
 
     def _site_label(self) -> str:
         return self.DISPLAY_NAME or self.SCRAPER_TYPE or self.__class__.__name__
@@ -305,6 +322,9 @@ class BaseScraper(ABC):
                     _url_fetching.discard(url)
 
     def _fetch_document(self, url: str, referer: str = '') -> Optional[BeautifulSoup]:
+        # Scraper encerrado (ex.: busca cancelada por timeout): não faz novas requisições
+        if self._closed:
+            return None
         if not self._ensure_site_online():
             return None
         self._cache_stats['html']['misses'] += 1
@@ -559,10 +579,7 @@ class BaseScraper(ABC):
         headers = {'Referer': referer if referer else self.base_url}
 
         try:
-            import time as time_module
-            start_time = time_module.time()
             response = self.session.get(url, headers=headers, timeout=Config.HTTP_REQUEST_TIMEOUT)
-            elapsed_time = time_module.time() - start_time
             response.raise_for_status()
             html_content = response.content
 

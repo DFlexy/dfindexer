@@ -1,8 +1,5 @@
 # Copyright (c) 2025 DFlexy · https://github.com/DFlexy
 
-import sys
-sys.dont_write_bytecode = True
-
 import logging
 import time
 from datetime import datetime
@@ -23,6 +20,7 @@ from app.config import Config
 from core.torrent_processor import TorrentProcessor
 from scraper import available_scraper_types
 from utils.http import is_proxy_enabled
+from utils.log import format_error
 
 logger = logging.getLogger(__name__)
 
@@ -475,25 +473,16 @@ def indexer_handler(site_name: str = None):
         return jsonify(response_data)
 
     except TimeoutError as e:
-        site_info = f'[{display_label}]' if display_label != 'UNKNOWN' else '[UNKNOWN]'
-        error_msg = str(e).split('\n')[0][:100] if str(e) else 'tempo limite excedido'
-        logger.warning('%s Site indisponível ou lento: %s', site_info, error_msg)
+        logger.warning('[%s] Site indisponível ou lento: %s', display_label, str(e).split('\n')[0][:100] or 'tempo limite excedido')
         return jsonify({'results': [], 'count': 0}), 200
     except ValueError as e:
-        site_info = f'[{display_label}]' if display_label != 'UNKNOWN' else '[UNKNOWN]'
-        error_msg = str(e).split('\n')[0][:100] if str(e) else str(e)
-        logger.warning('%s Validation error: %s', site_info, error_msg)
+        logger.warning('[%s] Validation error: %s', display_label, format_error(e))
         return jsonify({'error': str(e), 'results': [], 'count': 0}), 400
     except KeyError as e:
-        site_info = f'[{display_label}]' if display_label != 'UNKNOWN' else '[UNKNOWN]'
-        error_msg = str(e).split('\n')[0][:100] if str(e) else str(e)
-        logger.error('%s Configuration error: %s', site_info, error_msg, exc_info=True)
+        logger.error('[%s] Configuration error: %s', display_label, format_error(e), exc_info=True)
         return jsonify({'error': 'Configuration error', 'results': [], 'count': 0}), 500
     except Exception as e:
-        site_info = f'[{display_label}]' if display_label != 'UNKNOWN' else '[UNKNOWN]'
-        error_type = type(e).__name__
-        error_msg = str(e).split('\n')[0][:100] if str(e) else str(e)
-        logger.error('%s Unexpected error: %s - %s', site_info, error_type, error_msg, exc_info=True)
+        logger.error('[%s] Unexpected error: %s', display_label, format_error(e), exc_info=True)
         return jsonify({'error': 'Internal server error', 'results': [], 'count': 0}), 500
 
 def register_routes(app: Flask):
