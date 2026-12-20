@@ -1,0 +1,36 @@
+[package]
+name = "dfindexer"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Indexador de torrents brasileiros para Prowlarr/Sonarr/Radarr"
+license = "MIT"
+publish = false
+
+[dependencies]
+aes = "0.8"
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+fancy-regex = "0.17"
+flate2 = "1"
+futures = "0.3"
+htmlize = { version = "1", features = ["unescape"] }
+md-5 = "0.10"
+percent-encoding = "2"
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "cookies", "socks", "json"] }
+scraper = "0.22"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "chrono"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
